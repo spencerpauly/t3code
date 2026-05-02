@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# pre-push hook: enforce that every non-merge commit being pushed
+# from my-patch (or branches destined for it) carries Patch-Id and
+# Patch-Status trailers in its commit message.
+#
+# Installed via core.hooksPath -> scripts/hooks
+# (see scripts/install-git-hooks.mjs, run by bun postinstall).
+#
+# Bypass for emergencies: PATCH_SKIP=1 git push
+
+set -eu
+
+if [ "${PATCH_SKIP:-0}" = "1" ]; then
+  echo "pre-push: PATCH_SKIP=1, skipping commit-intent check" >&2
+  exit 0
+fi
+
+ZERO="0000000000000000000000000000000000000000"
+exit_code=0
+
+valid_status_re='^(active|superseded|dropped)$'
+slug_re='^[a-z0-9][a-z0-9-]{0,39}$'
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$local_sha" = "$ZERO" ]; then
+    continue
+  fi
+
+  branch="${local_ref#refs/heads/}"
+
+  case "$branch" in
+    my-patch|feat/*|fix/*|patch/*)
+      ;;
+    *)
+      continue
+      ;;
+  esac
+
+  if [ "$remote_sha" = "$ZERO" ]; then
+    base=""
+    if git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+      base="$(git merge-base "$local_sha" origin/main 2>/dev/null || true)"
+    fi
+    if [ -z "$base" ] && git rev-parse --verify --quiet origin/my-patch >/dev/null 2>&1; then
+      base="$(git merge-base "$local_sha" origin/my-patch 2>/dev/null || true)"
+    fi
+    if [ -z "$base" ]; then
+      range="$local_sha"
+    else
+      range="$base..$local_sha"
+    fi
+  else
+    range="$remote_sha..$local_sha"
+  fi
+
+  commits="$(git rev-list --no-merges "$range" 2>/dev/null || true)"
+  if [ -z "$commits" ]; then
+    continue
+  fi
+
+  branch_failed=0
+
+  for sha in $commits; do
+    msg="$(git log -1 --format=%B "$sha")"
+
+    patch_id="$(printf '%s\n' "$msg" | git interpret-trailers --parse 2>/dev/null | awk -F': ' 'tolower($1)=="patch-id"{print $2; exit}')"
+    patch_status="$(printf '%s\n' "$msg" | git interpret-trailers --parse 2>/dev/null | awk -F': ' 'tolower($1)=="patch-status"{print $2; exit}')"
+
+    short="$(git log -1 --format='%h %s' "$sha")"
+    commit_failed=0
+    reasons=""
+
+    if [ -z "$patch_id" ]; then
+      commit_failed=1
+      reasons="$reasons
+    - missing Patch-Id trailer"
+    elif ! printf '%s' "$patch_id" | grep -Eq "$slug_re"; then
+      commit_failed=1
+      reasons="$reasons
+    - invalid Patch-Id '$patch_id' (must be lowercase kebab-case, <=40 chars, start with alphanum)"
+    fi
+
+    if [ -z "$patch_status" ]; then
+      commit_failed=1
+      reasons="$reasons
+    - missing Patch-Status trailer"
+    elif ! printf '%s' "$patch_status" | grep -Eq "$valid_status_re"; then
+      commit_failed=1
+      reasons="$reasons
+    - invalid Patch-Status '$patch_status' (must be: active | superseded | dropped)"
+    fi
+
+    if [ "$commit_failed" = "1" ]; then
+      if [ "$branch_failed" = "0" ]; then
+        echo "" >&2
+        echo "======================================================================" >&2
+        echo "ABORT: push to '$branch' contains commits missing patch-intent metadata." >&2
+        echo "" >&2
+        echo "Range checked: $range" >&2
+        echo "" >&2
+        branch_failed=1
+        exit_code=1
+      fi
+      echo "  Commit: $short" >&2
+      printf '%s\n' "$reasons" >&2
+    fi
+  done
+
+  if [ "$branch_failed" = "1" ]; then
+    cat <<'EOF' >&2
+
+Every non-merge commit on my-patch (or branches destined for it) must
+carry Patch-Id + Patch-Status trailers in its message body. This is
+the fork's intent spec — see .cursor/skills/commit-intent/SKILL.md.
+
+Fix one of these ways:
+
+  1) Push through the agent ('push' in chat) — the commit-intent skill
+     will draft the message with required trailers.
+
+  2) Manually rewrite the offending commit(s) (e.g. git commit --amend
+     for HEAD, or git rebase -i to edit older ones), adding the spec
+     body and trailers. Then re-push.
+
+  3) Emergency bypass:
+       PATCH_SKIP=1 git push
+======================================================================
+
+EOF
+  fi
+done
+
+exit $exit_code
