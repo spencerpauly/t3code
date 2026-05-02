@@ -1,4 +1,8 @@
-import { parsePatchFiles } from "@pierre/diffs";
+import {
+  DEFAULT_VIRTUAL_FILE_METRICS,
+  parsePatchFiles,
+  type VirtualFileMetrics,
+} from "@pierre/diffs";
 import { FileDiff, type FileDiffMetadata, Virtualizer } from "@pierre/diffs/react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
@@ -18,6 +22,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
 } from "react";
 import { openInPreferredEditor } from "../editorPreferences";
 import { useGitStatus } from "~/lib/gitStatusState";
@@ -40,6 +45,18 @@ import { ToggleGroup, Toggle } from "./ui/toggle-group";
 
 type DiffRenderMode = "stacked" | "split";
 type DiffThemeType = "light" | "dark";
+
+/** Pierre reads these on shadow :host; inner unsafe CSS cannot change host font-size. */
+const DIFF_PANEL_LINE_HEIGHT_PX = 16;
+const DIFF_FILE_DIFF_HOST_STYLE = {
+  "--diffs-font-size": "11px",
+  "--diffs-line-height": `${DIFF_PANEL_LINE_HEIGHT_PX}px`,
+} as const satisfies Record<string, string>;
+
+const DIFF_PANEL_FILE_METRICS: VirtualFileMetrics = {
+  ...DEFAULT_VIRTUAL_FILE_METRICS,
+  lineHeight: DIFF_PANEL_LINE_HEIGHT_PX,
+};
 
 const DIFF_PANEL_UNSAFE_CSS = `
 [data-diffs-header],
@@ -76,6 +93,7 @@ const DIFF_PANEL_UNSAFE_CSS = `
 }
 
 [data-file-info] {
+  padding: 5px 8px !important;
   background-color: color-mix(in srgb, var(--card) 94%, var(--foreground)) !important;
   border-block-color: var(--border) !important;
   color: var(--foreground) !important;
@@ -85,8 +103,21 @@ const DIFF_PANEL_UNSAFE_CSS = `
   position: sticky !important;
   top: 0;
   z-index: 4;
+  min-height: calc(1lh + 6px) !important;
+  padding-block: 2px !important;
+  padding-inline: 10px !important;
   background-color: color-mix(in srgb, var(--card) 94%, var(--foreground)) !important;
   border-bottom: 1px solid var(--border) !important;
+}
+
+[data-separator="line-info"] {
+  margin-block: 2px !important;
+}
+
+[data-separator-content] {
+  padding-block: 0 !important;
+  padding-inline: 0.5ch !important;
+  line-height: 1.25 !important;
 }
 
 [data-title] {
@@ -622,6 +653,8 @@ export default function DiffPanel({ mode = "inline" }: DiffPanelProps) {
                     >
                       <FileDiff
                         fileDiff={fileDiff}
+                        metrics={DIFF_PANEL_FILE_METRICS}
+                        style={DIFF_FILE_DIFF_HOST_STYLE as CSSProperties}
                         options={{
                           diffStyle: diffRenderMode === "split" ? "split" : "unified",
                           lineDiffType: "none",
